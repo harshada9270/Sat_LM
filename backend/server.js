@@ -153,7 +153,8 @@ app.post('/api/chat', async (req, res) => {
     const contextPrompt = `You are an expert assistant for satellite tracking. The user is using a satellite tracking application that shows real-time positions of satellites around Earth. You have access to current satellite data including names, coordinates, and altitudes. Please provide helpful, accurate information about satellites, space, and orbital mechanics. User question: ${message}`;
     
     const ollamaResponse = await axios.post(
-      'http://localhost:11434/api/generate',
+
+      (process.env.OLLAMA_HOST || 'http://localhost:11434') + '/api/generate',
       {
         model: model,
         prompt: contextPrompt,
