@@ -3,7 +3,7 @@ import SatelliteGlobe from './components/SatelliteGlobe';
 import Sidebar from './components/Sidebar';
 import axios from 'axios';
 
-const API_BASE_URL = 'http://localhost:5000/api';
+const API_BASE = import.meta.env.VITE_API_BASE || '';
 
 function App() {
   const [satellites, setSatellites] = useState([]);
@@ -20,7 +20,7 @@ function App() {
     setLoading(true);
     setError(null);
     try {
-      const response = await axios.get(`${API_BASE_URL}/satellites`);
+      const response = await axios.get(`${API_BASE}/api/satellites`);
       setSatellites(response.data.satellites);
       setFilteredSatellites(response.data.satellites);
     } catch (err) {
@@ -56,7 +56,7 @@ function App() {
     
     setChatLoading(true);
     try {
-      const response = await axios.post(`${API_BASE_URL}/chat`, {
+      const response = await axios.post(`${API_BASE}/api/chat`, {
         message: message,
         model: 'llama3'
       });
