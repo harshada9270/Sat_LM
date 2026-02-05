@@ -1,21 +1,21 @@
 # 🛰️ SAT-LM: Satellite Tracking + Local LLM Assistant
 
-A complete web application that tracks live satellites on an interactive world map and allows users to ask questions about them using a local LLM (Ollama).
+A web application that tracks live satellites on an interactive 3D globe and allows users to ask questions about them using a local LLM (Ollama).
 
 ## 🌟 Features
 
 ### 🛰️ **Real-time Satellite Tracking**
 - Fetches live TLE (Two-Line Element) data from Celestrak
-- Displays 1000+ active satellites on an interactive world map
+- Displays 1000+ active satellites on an interactive 3D globe
 - Real-time position calculation using orbital mechanics
 - Automatic data refresh every 5 minutes
 
-### 🗺️ **Interactive Map**
-- Full-screen world map using React-Leaflet
-- Clickable satellite markers with detailed information
-- Smooth animations and zoom controls
-- Dark theme optimized for space visualization
-- Satellite search and filtering
+### 🌍 **Interactive Globe**
+- 3D Earth visualization using react-globe.gl (Three.js)
+- Clickable satellite points with detailed information
+- Auto-rotate toggle, zoom and drag controls
+- Selected satellite highlighting + orbit path visualization
+- Satellite search in the sidebar
 
 ### 🤖 **AI Assistant**
 - Local LLM integration using Ollama
@@ -34,7 +34,8 @@ A complete web application that tracks live satellites on an interactive world m
 **Frontend:**
 - React 18 + Vite
 - TailwindCSS for styling
-- React-Leaflet for maps
+- react-globe.gl + three for the 3D globe
+- React-Leaflet for an optional 2D map component
 - Lucide React for icons
 - Axios for API calls
 
@@ -50,7 +51,7 @@ A complete web application that tracks live satellites on an interactive world m
 
 **Data Sources:**
 - Celestrak TLE feed for satellite data
-- OpenStreetMap for base maps
+- OpenStreetMap (used by the optional 2D map component)
 
 ## 📁 Project Structure
 
@@ -63,7 +64,8 @@ sat-lm/
 ├── frontend/
 │   ├── src/
 │   │   ├── components/
-│   │   │   ├── SatelliteMap.jsx    # Interactive map component
+│   │   │   ├── SatelliteGlobe.jsx  # Interactive 3D globe component (used in App)
+│   │   │   ├── SatelliteMap.jsx    # Optional 2D map component
 │   │   │   └── Sidebar.jsx         # Search, chat, and controls
 │   │   ├── App.jsx        # Main application component
 │   │   ├── main.jsx       # React entry point
@@ -136,35 +138,34 @@ npm run dev
 
 ### Environment Variables
 
-Create/modify `.env` file in the root directory:
+Backend reads environment variables from `backend/.env` (because it is started with `--prefix backend`).
 
+**backend/.env**
 ```env
-# Backend Configuration
 PORT=5000
-NODE_ENV=development
 
-# Ollama Configuration  
-OLLAMA_HOST=http://localhost:11434
-OLLAMA_MODEL=llama3
+# Optional: override Ollama host
+OLLAMA_HOST=http://127.0.0.1:11434
+```
 
-# Satellite Data Configuration
-CELESTRAK_URL=https://celestrak.org/NORAD/elements/gp.php?GROUP=active&FORMAT=tle
-CACHE_DURATION=300000
+Frontend does not require env vars in development (Vite proxies `/api` to `http://localhost:5000`).
+If you deploy the frontend separately, you can set an API base URL via `VITE_API_BASE`.
 
-# Frontend Configuration
-VITE_API_URL=http://localhost:5000/api
+**frontend/.env** (optional)
+```env
+VITE_API_BASE=http://localhost:5000
 ```
 
 ### Ollama Models
 
-You can use different Ollama models by changing the model name in the chat request:
+You can use different Ollama models by changing the model name sent to the backend (the backend accepts `model` in `/api/chat`).
 
 ```bash
 # Available models (pull before using)
 ollama pull llama3         # Default
 ollama pull codellama      # Code-focused
 ollama pull mistral        # Alternative model
-ollama pull dolphin-llama3 # Uncensored variant
+ollama pull dolphin-llama3 # Alternative
 ```
 
 ## 📡 API Endpoints
@@ -221,7 +222,7 @@ ollama pull dolphin-llama3 # Uncensored variant
 ## 🎮 Usage Guide
 
 ### 1. **Satellite Tracking**
-- View all active satellites on the world map
+- View all active satellites on the 3D globe
 - Use the search box to find specific satellites (e.g., "ISS", "Starlink")
 - Click on any satellite marker to see detailed information
 - Use "Refresh Satellites" to get the latest positions
@@ -235,11 +236,11 @@ ollama pull dolphin-llama3 # Uncensored variant
   - "Tell me about geostationary satellites"
   - "What's the altitude of low Earth orbit?"
 
-### 3. **Map Navigation**
-- Zoom in/out using mouse wheel or controls
-- Click and drag to pan around the world
-- Click satellite markers to select and view details
-- Selected satellites appear larger and in blue
+### 3. **Globe Navigation**
+- Left click + drag to rotate the globe
+- Scroll to zoom in/out
+- Click a satellite to select and focus
+- Use the play/pause button to toggle auto-rotation
 
 ## 🛠️ Development
 
@@ -294,8 +295,10 @@ npm run build           # Build frontend for production
 
 ### Frontend Dependencies
 - **react**: UI library
-- **react-leaflet**: Map component library
-- **leaflet**: Map visualization library
+- **react-globe.gl**: 3D globe visualization
+- **three**: WebGL rendering (used by react-globe.gl)
+- **react-leaflet**: Optional 2D map component library
+- **leaflet**: Optional 2D map visualization library
 - **axios**: HTTP client
 - **lucide-react**: Icon library
 - **tailwindcss**: Utility-first CSS framework
@@ -318,10 +321,13 @@ npm run build           # Build frontend for production
 - Ensure backend is running on port 5000
 - Check that CORS is properly configured in `backend/server.js`
 
-**4. "Map not displaying"**
+**4. "Globe not displaying"**
+- Check browser console for JavaScript/WebGL errors
+- Ensure dependencies installed (`npm run install-all`)
+
+**5. "2D map not displaying" (optional component)**
 - Check that Leaflet CSS is properly loaded
 - Verify React-Leaflet components are imported correctly
-- Check browser console for JavaScript errors
 
 **5. "No satellites visible"**
 - Wait for initial data fetch (may take 10-30 seconds)
@@ -346,7 +352,7 @@ MIT License - see LICENSE file for details.
 
 - **Celestrak** for providing free TLE data
 - **Ollama** for local LLM capabilities
-- **OpenStreetMap** contributors for map data
+- **OpenStreetMap** contributors (optional 2D map)
 - **satellite.js** for orbital mechanics calculations
 - **React-Leaflet** for map integration
 

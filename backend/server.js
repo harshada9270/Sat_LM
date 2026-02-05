@@ -66,6 +66,70 @@ function parseTLEData(tleData) {
   return satellites;
 }
 
+// Helper: parse latitude/longitude coordinates from a natural language message
+function parseCoordinatesFromMessage(message) {
+  if (!message) return null;
+
+  const text = message.toString();
+
+  // Pattern like: "18.52° N ... 73.85° E" (example from the user)
+  const degDirPattern = /(-?\d+(?:\.\d+)?)\s*°?\s*([NnSs])[^0-9+\-]+(-?\d+(?:\.\d+)?)\s*°?\s*([EeWw])/;
+  const match = text.match(degDirPattern);
+  if (match) {
+    let lat = parseFloat(match[1]);
+    let lon = parseFloat(match[3]);
+
+    if (match[2].toUpperCase() === 'S') lat = -lat;
+    if (match[4].toUpperCase() === 'W') lon = -lon;
+
+    if (!isNaN(lat) && !isNaN(lon)) {
+      return { lat, lon, format: 'deg-dir' };
+    }
+  }
+
+  // Fallback: signed decimal degrees labeled as latitude / longitude
+  const labeledPattern = /latitude[^-+0-9]*(-?\d+(?:\.\d+)?)[^0-9-+]+longitude[^-+0-9]*(-?\d+(?:\.\d+)?)/i;
+  const labeledMatch = text.match(labeledPattern);
+  if (labeledMatch) {
+    const lat = parseFloat(labeledMatch[1]);
+    const lon = parseFloat(labeledMatch[2]);
+    if (!isNaN(lat) && !isNaN(lon)) {
+      return { lat, lon, format: 'decimal-labeled' };
+    }
+  }
+
+  return null;
+}
+
+// Helper: great-circle distance (haversine) in kilometers
+function toRadians(degrees) {
+  return (degrees * Math.PI) / 180;
+}
+
+function haversineDistanceKm(lat1, lon1, lat2, lon2) {
+  const R = 6371; // Earth radius in km
+  const dLat = toRadians(lat2 - lat1);
+  const dLon = toRadians(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRadians(lat1)) * Math.cos(toRadians(lat2)) *
+      Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return R * c;
+}
+
+function findNearestSatellites(lat, lon, maxResults = 5) {
+  if (!satelliteCache || satelliteCache.length === 0) return [];
+
+  const withDistance = satelliteCache.map(sat => {
+    const distanceKm = haversineDistanceKm(lat, lon, sat.lat, sat.lon);
+    return { ...sat, distanceKm: parseFloat(distanceKm.toFixed(2)) };
+  });
+
+  withDistance.sort((a, b) => a.distanceKm - b.distanceKm);
+  return withDistance.slice(0, maxResults);
+}
+
 // Fetch satellite data from Celestrak
 async function fetchSatelliteData() {
   try {
@@ -73,7 +137,7 @@ async function fetchSatelliteData() {
     const response = await axios.get(
       'https://celestrak.org/NORAD/elements/gp.php?GROUP=active&FORMAT=tle',
       {
-        timeout: 10000,
+        timeout: 60000,
         headers: {
           'User-Agent': 'SAT-LM/1.0'
         }
@@ -149,16 +213,72 @@ app.post('/api/chat', async (req, res) => {
     
     console.log(`Sending chat request to Ollama with model: ${model}`);
     
-    // Enhance the prompt with satellite context
-    const contextPrompt = `You are an expert assistant for satellite tracking. The user is using a satellite tracking application that shows real-time positions of satellites around Earth. You have access to current satellite data including names, coordinates, and altitudes. Please provide helpful, accurate information about satellites, space, and orbital mechanics. User question: ${message}`;
+    // Ensure satellite cache is reasonably fresh before answering
+    const now = Date.now();
+    if (satelliteCache.length === 0 || (now - lastFetchTime) > CACHE_DURATION) {
+      try {
+        await fetchSatelliteData();
+      } catch (e) {
+        console.warn('Warning: failed to refresh satellite data for chat:', e.message);
+      }
+    }
+
+    // Build satellite context from current cache
+    let satelliteContext = '';
+    const coords = parseCoordinatesFromMessage(message);
+
+    if (coords && satelliteCache.length > 0) {
+      // User asked about a specific latitude/longitude: find nearest satellites
+      const nearest = findNearestSatellites(coords.lat, coords.lon, 5);
+      satelliteContext = JSON.stringify({
+        queryCoordinates: {
+          lat: coords.lat,
+          lon: coords.lon
+        },
+        nearestSatellites: nearest
+      });
+    } else if (satelliteCache.length > 0) {
+      const lowerMessage = message.toLowerCase();
+      // Try to find satellites whose names appear in the question
+      let relevantSatellites = satelliteCache.filter(sat =>
+        lowerMessage.includes(sat.name.toLowerCase())
+      );
+
+      // If none match, just take a small sample from the cache
+      if (relevantSatellites.length === 0) {
+        relevantSatellites = satelliteCache.slice(0, 20);
+      } else {
+        relevantSatellites = relevantSatellites.slice(0, 20);
+      }
+
+      satelliteContext = JSON.stringify({
+        satellites: relevantSatellites
+      });
+    }
+
+    // Enhance the prompt with satellite context and strict rules
+    const contextPrompt = `You are an assistant for satellite tracking.
+You are given JSON data about satellites and, if the user asked about coordinates, the nearest satellites to that location.
+Each satellite has a name, latitude, longitude, altitude, and (for coordinate queries) distanceKm from the asked location.
+Only use this data when answering. If you are not sure or the answer is not directly supported by the data,
+reply exactly with: "I don't know based on the available satellite data."
+Do NOT invent satellite names, positions, numbers, or facts that are not clearly implied by the data.
+Satellite data (JSON):
+${satelliteContext || '[]'}
+
+User question: ${message}`;
     
     const ollamaResponse = await axios.post(
 
-      (process.env.OLLAMA_HOST || 'http://localhost:11434') + '/api/generate',
+      (process.env.OLLAMA_HOST || 'http://127.0.0.1:11434') + '/api/generate',
       {
         model: model,
         prompt: contextPrompt,
-        stream: false
+        stream: false,
+        options: {
+          // Lower temperature to reduce hallucinations
+          temperature: 0.1
+        }
       },
       {
         timeout: 5 * 60 * 1000, // 5 minutes to allow long generations

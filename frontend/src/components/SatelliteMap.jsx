@@ -19,7 +19,7 @@ const satelliteIcon = new L.Icon({
 const selectedSatelliteIcon = new L.Icon({
   iconUrl: 'data:image/svg+xml;base64,' + btoa(`
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">
-      <circle cx="12" cy="12" r="10" fill="#3b82f6" stroke="#ffffff" stroke-width="3"/>
+      <circle cx="12" cy="12" r="10" fill="#f62a06" stroke="#f70909" stroke-width="3"/>
       <circle cx="12" cy="12" r="4" fill="#ffffff"/>
     </svg>
   `),
@@ -94,7 +94,7 @@ const SatelliteMap = ({ satellites, selectedSatellite, onSatelliteSelect }) => {
         <div className="text-sm">
           <p className="text-satellite-orange font-semibold">🛰️ {satellites.length} Satellites</p>
           {selectedSatellite && (
-            <p className="text-blue-400 mt-1">Selected: {selectedSatellite.name}</p>
+            <p className="text-red-400 mt-1">Selected: {selectedSatellite.name}</p>
           )}
         </div>
       </div>
@@ -108,7 +108,7 @@ const SatelliteMap = ({ satellites, selectedSatellite, onSatelliteSelect }) => {
             <span>Satellite</span>
           </div>
           <div className="flex items-center space-x-2">
-            <div className="w-4 h-4 rounded-full bg-blue-500 border-2 border-white"></div>
+            <div className="w-4 h-4 rounded-full bg-red-500 border-2 border-white"></div>
             <span>Selected</span>
           </div>
         </div>
