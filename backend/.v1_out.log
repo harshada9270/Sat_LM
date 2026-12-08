@@ -1,0 +1,9 @@
+🚀 SAT-LM Backend server running on port 5059
+📡 Satellite API: http://localhost:5059/api/satellites
+💬 Chat API: http://localhost:5059/api/chat
+🩺 Health check: http://localhost:5059/api/health
+Loaded TLE cache from disk: https://www.amsat.org/tle/current/nasabare.txt | TLE records: 95 | Parsed satellites: 95 | Age: 941s
+Allowing one manual retry for https://celestrak.org/NORAD/elements/gp.php?GROUP=active&FORMAT=tle despite active cooldown.
+Fetching satellite data from: https://celestrak.org/NORAD/elements/gp.php?GROUP=active&FORMAT=tle
+Fetching satellite data from: https://www.amsat.org/tle/current/nasabare.txt (fallback)
+Source selected: https://www.amsat.org/tle/current/nasabare.txt | HTTP 200 | TLE records: 95 | Parsed satellites: 95 | Fallback used: true

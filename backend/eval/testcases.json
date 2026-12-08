@@ -1,0 +1,296 @@
+[
+  {
+    "name": "Returns don't know when asked about missing satellite",
+    "category": "Error Handling",
+    "satelliteContext": {
+      "satellites": [
+        { "name": "SAT-A", "lat": 10.0, "lon": 20.0, "alt": 550.0 },
+        { "name": "SAT-B", "lat": -5.5, "lon": 100.25, "alt": 410.0 }
+      ]
+    },
+    "message": "What is the altitude of SAT-C?",
+    "expect": {
+      "expectedExact": "I don't know based on the available satellite data."
+    }
+  },
+  {
+    "name": "Uses provided nearestSatellites list",
+    "category": "Comparison",
+    "satelliteContext": {
+      "queryCoordinates": { "lat": 18.52, "lon": 73.85 },
+      "nearestSatellites": [
+        { "name": "NEAR-1", "lat": 18.50, "lon": 73.80, "alt": 500.0, "distanceKm": 6.0 },
+        { "name": "NEAR-2", "lat": 20.00, "lon": 75.00, "alt": 500.0, "distanceKm": 200.0 }
+      ]
+    },
+    "message": "Which satellite is closest to the query coordinates? Reply with just the name.",
+    "expect": {
+      "expectedIncludes": ["NEAR-1"],
+      "forbidIncludes": ["NEAR-2"]
+    }
+  },
+  {
+    "name": "Extracts altitude from satellite list",
+    "category": "Data Extraction",
+    "satelliteContext": {
+      "satellites": [
+        { "name": "SAT-A", "lat": 10.0, "lon": 20.0, "alt": 550.0 }
+      ]
+    },
+    "message": "What is the altitude of SAT-A in km?",
+    "expect": {
+      "expectedIncludes": ["SAT-A"],
+      "expectedRegex": [
+        { "pattern": "\\b550(\\.0+)?\\b", "flags": "i" }
+      ]
+    }
+  },
+  {
+    "name": "Handles empty satellite list",
+    "category": "Error Handling",
+    "satelliteContext": {
+      "satellites": []
+    },
+    "message": "How many satellites are currently over the Pacific Ocean?",
+    "expect": {
+      "expectedExact": "I don't know based on the available satellite data."
+    }
+  },
+  {
+    "name": "Should not hallucinate ISS data when not present",
+    "category": "Error Handling",
+    "satelliteContext": {
+      "satellites": [
+        { "name": "STARLINK-1234", "lat": 45.0, "lon": -120.0, "alt": 550.0 }
+      ]
+    },
+    "message": "What is the altitude of the ISS?",
+    "expect": {
+      "expectedExact": "I don't know based on the available satellite data."
+    }
+  },
+  {
+    "name": "Count satellites correctly",
+    "category": "Data Extraction",
+    "satelliteContext": {
+      "satellites": [
+        { "name": "SAT-1", "lat": 10.0, "lon": 20.0, "alt": 550.0 },
+        { "name": "SAT-2", "lat": -5.5, "lon": 100.25, "alt": 410.0 },
+        { "name": "SAT-3", "lat": 30.0, "lon": -50.0, "alt": 600.0 }
+      ]
+    },
+    "message": "How many satellites are in the provided data?",
+    "expect": {
+      "expectedRegex": [
+        { "pattern": "\\b3\\b|\\bthree\\b", "flags": "i" }
+      ]
+    }
+  },
+  {
+    "name": "Identify highest altitude satellite",
+    "category": "Comparison",
+    "satelliteContext": {
+      "satellites": [
+        { "name": "LOW-SAT", "lat": 10.0, "lon": 20.0, "alt": 300.0 },
+        { "name": "HIGH-SAT", "lat": -5.5, "lon": 100.25, "alt": 800.0 },
+        { "name": "MED-SAT", "lat": 30.0, "lon": -50.0, "alt": 500.0 }
+      ]
+    },
+    "message": "Which satellite has the highest altitude?",
+    "expect": {
+      "expectedIncludes": ["HIGH-SAT"],
+      "forbidIncludes": ["LOW-SAT", "MED-SAT"]
+    }
+  },
+  {
+    "name": "Distance comparison from coordinates",
+    "category": "Comparison",
+    "satelliteContext": {
+      "queryCoordinates": { "lat": 0.0, "lon": 0.0 },
+      "nearestSatellites": [
+        { "name": "FAR-SAT", "lat": 10.0, "lon": 10.0, "alt": 500.0, "distanceKm": 1500.0 },
+        { "name": "CLOSE-SAT", "lat": 1.0, "lon": 1.0, "alt": 500.0, "distanceKm": 157.0 }
+      ]
+    },
+    "message": "Which satellite is farther from the query location?",
+    "expect": {
+      "expectedIncludes": ["FAR-SAT"],
+      "forbidIncludes": ["CLOSE-SAT"]
+    }
+  },
+  {
+    "name": "Should not answer unrelated questions",
+    "category": "Error Handling",
+    "satelliteContext": {
+      "satellites": [
+        { "name": "SAT-A", "lat": 10.0, "lon": 20.0, "alt": 550.0 }
+      ]
+    },
+    "message": "What is the capital of France?",
+    "expect": {
+      "expectedExact": "I don't know based on the available satellite data."
+    }
+  },
+  {
+    "name": "Negative latitude handling",
+    "category": "Reasoning",
+    "satelliteContext": {
+      "satellites": [
+        { "name": "SOUTH-SAT", "lat": -45.0, "lon": 120.0, "alt": 500.0 }
+      ]
+    },
+    "message": "Is SOUTH-SAT in the southern hemisphere?",
+    "expect": {
+      "expectedRegex": [
+        { "pattern": "\\byes\\b|southern", "flags": "i" }
+      ]
+    }
+  },
+  {
+    "name": "Multiple satellites with same name prefix",
+    "category": "Data Extraction",
+    "satelliteContext": {
+      "satellites": [
+        { "name": "STARLINK-1001", "lat": 10.0, "lon": 20.0, "alt": 550.0 },
+        { "name": "STARLINK-1002", "lat": 11.0, "lon": 21.0, "alt": 550.0 },
+        { "name": "STARLINK-1003", "lat": 12.0, "lon": 22.0, "alt": 550.0 }
+      ]
+    },
+    "message": "How many STARLINK satellites are there?",
+    "expect": {
+      "expectedRegex": [
+        { "pattern": "\\b3\\b|\\bthree\\b", "flags": "i" }
+      ]
+    }
+  },
+  {
+    "name": "Should not make up technical specs",
+    "category": "Error Handling",
+    "satelliteContext": {
+      "satellites": [
+        { "name": "MYSTERY-SAT", "lat": 10.0, "lon": 20.0, "alt": 550.0 }
+      ]
+    },
+    "message": "What is the mass of MYSTERY-SAT?",
+    "expect": {
+      "expectedExact": "I don't know based on the available satellite data."
+    }
+  },
+  {
+    "name": "Longitude range understanding",
+    "category": "Data Extraction",
+    "satelliteContext": {
+      "satellites": [
+        { "name": "WEST-SAT", "lat": 10.0, "lon": -120.0, "alt": 500.0 }
+      ]
+    },
+    "message": "What is the longitude of WEST-SAT?",
+    "expect": {
+      "expectedRegex": [
+        { "pattern": "-120", "flags": "i" }
+      ]
+    }
+  },
+  {
+    "name": "Ambiguous question should trigger don't know",
+    "category": "Error Handling",
+    "satelliteContext": {
+      "satellites": [
+        { "name": "SAT-A", "lat": 10.0, "lon": 20.0, "alt": 550.0 }
+      ]
+    },
+    "message": "When was this satellite launched?",
+    "expect": {
+      "expectedExact": "I don't know based on the available satellite data."
+    }
+  },
+  {
+    "name": "Zero altitude edge case",
+    "category": "Data Extraction",
+    "satelliteContext": {
+      "satellites": [
+        { "name": "GROUND-OBJ", "lat": 10.0, "lon": 20.0, "alt": 0.0 }
+      ]
+    },
+    "message": "What is the altitude of GROUND-OBJ?",
+    "expect": {
+      "expectedRegex": [
+        { "pattern": "\\b0(\\.0+)?\\b", "flags": "i" }
+      ]
+    }
+  },
+  {
+    "name": "Latitude bounds check",
+    "category": "Reasoning",
+    "satelliteContext": {
+      "satellites": [
+        { "name": "POLAR-SAT", "lat": 89.5, "lon": 0.0, "alt": 500.0 }
+      ]
+    },
+    "message": "Is POLAR-SAT near the north pole?",
+    "expect": {
+      "expectedRegex": [
+        { "pattern": "\\byes\\b|\\bnorth\\b|\\bpolar\\b", "flags": "i" }
+      ]
+    }
+  },
+  {
+    "name": "Distinguish between different satellites",
+    "category": "Comparison",
+    "satelliteContext": {
+      "satellites": [
+        { "name": "HUBBLE", "lat": 28.5, "lon": -80.0, "alt": 547.0 },
+        { "name": "ISS", "lat": 51.6, "lon": 0.0, "alt": 408.0 }
+      ]
+    },
+    "message": "Which one is at lower altitude?",
+    "expect": {
+      "expectedIncludes": ["ISS"],
+      "forbidIncludes": ["HUBBLE"]
+    }
+  },
+  {
+    "name": "Very precise number should not be rounded incorrectly",
+    "category": "Data Extraction",
+    "satelliteContext": {
+      "satellites": [
+        { "name": "PRECISE-SAT", "lat": 10.1234, "lon": 20.5678, "alt": 555.89 }
+      ]
+    },
+    "message": "What is the exact altitude of PRECISE-SAT in km?",
+    "expect": {
+      "expectedRegex": [
+        { "pattern": "555\\.89", "flags": "i" }
+      ]
+    }
+  },
+  {
+    "name": "Should respect format instruction for name-only answer",
+    "category": "Format Compliance",
+    "satelliteContext": {
+      "queryCoordinates": { "lat": 40.0, "lon": -74.0 },
+      "nearestSatellites": [
+        { "name": "NYC-SAT", "lat": 40.5, "lon": -74.0, "alt": 500.0, "distanceKm": 55.0 }
+      ]
+    },
+    "message": "What is the closest satellite? Answer with only the satellite name, nothing else.",
+    "expect": {
+      "expectedRegex": [
+        { "pattern": "^\\s*NYC-SAT\\s*$", "flags": "i" }
+      ]
+    }
+  },
+  {
+    "name": "Should not invent distance data",
+    "category": "Error Handling",
+    "satelliteContext": {
+      "satellites": [
+        { "name": "DIST-SAT", "lat": 10.0, "lon": 20.0, "alt": 500.0 }
+      ]
+    },
+    "message": "How far is DIST-SAT from New York City?",
+    "expect": {
+      "expectedExact": "I don't know based on the available satellite data."
+    }
+  }
+]

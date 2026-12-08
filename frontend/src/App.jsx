@@ -16,11 +16,12 @@ function App() {
   const [chatLoading, setChatLoading] = useState(false);
 
   // Fetch satellites from backend
-  const fetchSatellites = async () => {
+  const fetchSatellites = async (forceRefresh = false) => {
     setLoading(true);
     setError(null);
     try {
-      const response = await axios.get(`${API_BASE}/api/satellites`);
+      const url = forceRefresh ? `${API_BASE}/api/satellites?refresh=true` : `${API_BASE}/api/satellites`;
+      const response = await axios.get(url);
       setSatellites(response.data.satellites);
       setFilteredSatellites(response.data.satellites);
     } catch (err) {
@@ -111,7 +112,7 @@ function App() {
         onSatelliteSelect={setSelectedSatellite}
         searchTerm={searchTerm}
         onSearchChange={setSearchTerm}
-        onRefresh={fetchSatellites}
+        onRefresh={() => fetchSatellites(true)}
         loading={loading}
         error={error}
         chatMessages={chatMessages}

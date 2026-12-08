@@ -1,6 +1,8 @@
 const express = require('express');
 const cors = require('cors');
 const axios = require('axios');
+const fs = require('fs');
+const path = require('path');
 const satellite = require('satellite.js');
 require('dotenv').config();
 
@@ -12,58 +14,173 @@ app.use(cors());
 app.use(express.json());
 
 // Store satellite data cache
-let satelliteCache = [];
-let lastFetchTime = 0;
-const CACHE_DURATION = 5 * 60 * 1000; // 5 minutes
+const CACHE_DIR = path.join(__dirname, '.cache');
+const TLE_CACHE_FILE = path.join(CACHE_DIR, 'tle-active.txt');
+const TLE_META_FILE = path.join(CACHE_DIR, 'tle-meta.json');
+const POSITION_CACHE_DURATION = 5 * 60 * 1000; // 5 minutes (local propagation)
+const TLE_REFRESH_INTERVAL = 3 * 60 * 60 * 1000; // 3 hours (upstream TLE fetch)
+const COOLDOWN_DURATION = 2 * 60 * 60 * 1000; // 2 hours on HTTP 403 / 429
 
-// Parse TLE data and calculate current position
-function parseTLEData(tleData) {
+let satrecCache = [];
+let satelliteCache = [];
+let lastTleFetchTime = 0;
+let lastPositionUpdateTime = 0;
+let cachedSourceUrl = null;
+let cachedIsFallback = false;
+let sourceCooldowns = {};
+let manualRetryUsedSources = new Set();
+let fetchInFlight = null;
+
+const defaultTleSources = [
+  'https://celestrak.org/NORAD/elements/gp.php?GROUP=active&FORMAT=tle',
+  'https://www.amsat.org/tle/current/nasabare.txt'
+];
+const configuredTleSources = (process.env.TLE_SOURCES || process.env.TLE_URL || '')
+  .split(',')
+  .map(s => s.trim())
+  .filter(Boolean);
+const TLE_SOURCES = [...new Set([...configuredTleSources, ...defaultTleSources])];
+
+// Parse raw TLE text into satellite.js satrec objects
+function parseTLEToSatrecs(tleData) {
+  if (typeof tleData !== 'string' || !tleData.trim()) {
+    return { satrecs: [], tleRecords: 0 };
+  }
+
   const lines = tleData.trim().split('\n');
-  const satellites = [];
-  
+  const satrecs = [];
+  let tleRecords = 0;
+
   for (let i = 0; i < lines.length; i += 3) {
     if (i + 2 < lines.length) {
+      tleRecords++;
       const name = lines[i].trim();
       const tleLine1 = lines[i + 1];
       const tleLine2 = lines[i + 2];
-      
+
       try {
-        // Create satellite record from TLE
         const satrec = satellite.twoline2satrec(tleLine1, tleLine2);
-        
-        // Get current time
-        const now = new Date();
-        
-        // Calculate position
-        const positionAndVelocity = satellite.propagate(satrec, now);
-        
-        if (positionAndVelocity.position) {
-          // Convert ECI to geodetic coordinates
-          const gmst = satellite.gstime(now);
-          const position = satellite.eciToGeodetic(positionAndVelocity.position, gmst);
-          
-          // Convert to degrees and km
-          const lat = satellite.degreesLat(position.latitude);
-          const lon = satellite.degreesLong(position.longitude);
-          const alt = position.height; // Already in km
-          
-          // Only include if coordinates are valid
-          if (!isNaN(lat) && !isNaN(lon) && !isNaN(alt)) {
-            satellites.push({
-              name: name.replace(/^0\s+/, ''), // Remove leading "0 " if present
-              lat: parseFloat(lat.toFixed(4)),
-              lon: parseFloat(lon.toFixed(4)),
-              alt: parseFloat(alt.toFixed(2))
-            });
-          }
-        }
+        satrecs.push({ name: name.replace(/^0\s+/, ''), satrec });
       } catch (error) {
         console.warn(`Failed to parse satellite ${name}:`, error.message);
       }
     }
   }
-  
+
+  return { satrecs, tleRecords };
+}
+
+// Calculate current geodetic positions from cached satrec objects (no network calls)
+function computePositions(satrecs, now = new Date()) {
+  const satellites = [];
+  const gmst = satellite.gstime(now);
+
+  for (const { name, satrec } of satrecs) {
+    try {
+      const positionAndVelocity = satellite.propagate(satrec, now);
+      if (positionAndVelocity.position) {
+        const position = satellite.eciToGeodetic(positionAndVelocity.position, gmst);
+        const lat = satellite.degreesLat(position.latitude);
+        const lon = satellite.degreesLong(position.longitude);
+        const alt = position.height; // Already in km
+
+        if (!isNaN(lat) && !isNaN(lon) && !isNaN(alt)) {
+          satellites.push({
+            name,
+            lat: parseFloat(lat.toFixed(4)),
+            lon: parseFloat(lon.toFixed(4)),
+            alt: parseFloat(alt.toFixed(2))
+          });
+        }
+      }
+    } catch (error) {
+      console.warn(`Failed to propagate satellite ${name}:`, error.message);
+    }
+  }
+
   return satellites;
+}
+
+function recalculatePositions() {
+  if (satrecCache.length === 0) return [];
+  satelliteCache = computePositions(satrecCache);
+  lastPositionUpdateTime = Date.now();
+  return satelliteCache;
+}
+
+function writeFileAtomic(filePath, content) {
+  fs.mkdirSync(CACHE_DIR, { recursive: true });
+  const tmpPath = `${filePath}.tmp-${process.pid}-${Date.now()}`;
+  fs.writeFileSync(tmpPath, content, 'utf8');
+  fs.renameSync(tmpPath, filePath);
+}
+
+function persistMetaCooldowns() {
+  try {
+    let existing = {};
+    if (fs.existsSync(TLE_META_FILE)) {
+      existing = JSON.parse(fs.readFileSync(TLE_META_FILE, 'utf8')) || {};
+    }
+    existing.cooldowns = sourceCooldowns;
+    existing.manualRetryUsed = [...manualRetryUsedSources];
+    writeFileAtomic(TLE_META_FILE, JSON.stringify(existing, null, 2));
+  } catch (error) {
+    console.warn('Failed to persist TLE cooldown metadata:', error.message);
+  }
+}
+
+function saveTleCache(tleText, meta) {
+  writeFileAtomic(TLE_CACHE_FILE, tleText);
+  writeFileAtomic(
+    TLE_META_FILE,
+    JSON.stringify({ ...meta, cooldowns: sourceCooldowns, manualRetryUsed: [...manualRetryUsedSources] }, null, 2)
+  );
+}
+
+function loadTleCache() {
+  try {
+    if (!fs.existsSync(TLE_META_FILE)) return false;
+    const metaRaw = fs.readFileSync(TLE_META_FILE, 'utf8');
+    const meta = JSON.parse(metaRaw);
+
+    if (meta && meta.cooldowns && typeof meta.cooldowns === 'object') {
+      const now = Date.now();
+      for (const [url, until] of Object.entries(meta.cooldowns)) {
+        if (typeof until === 'number' && until > now) {
+          sourceCooldowns[url] = until;
+        }
+      }
+    }
+    if (meta && Array.isArray(meta.manualRetryUsed)) {
+      manualRetryUsedSources = new Set(meta.manualRetryUsed.filter(url => sourceCooldowns[url]));
+    }
+
+    if (!fs.existsSync(TLE_CACHE_FILE)) return false;
+    const tleText = fs.readFileSync(TLE_CACHE_FILE, 'utf8');
+    if (!tleText || !tleText.trim()) return false;
+
+    const { satrecs, tleRecords } = parseTLEToSatrecs(tleText);
+    const satellites = computePositions(satrecs);
+    if (satellites.length === 0) {
+      console.warn('Cached TLE file contained no valid satellites; ignoring cache.');
+      return false;
+    }
+
+    satrecCache = satrecs;
+    satelliteCache = satellites;
+    lastTleFetchTime = typeof meta.fetchedAt === 'number' ? meta.fetchedAt : fs.statSync(TLE_CACHE_FILE).mtimeMs;
+    lastPositionUpdateTime = Date.now();
+    cachedSourceUrl = meta.source || null;
+    cachedIsFallback = Boolean(meta.isFallback);
+
+    console.log(
+      `Loaded TLE cache from disk: ${cachedSourceUrl || 'unknown'} | TLE records: ${tleRecords} | Parsed satellites: ${satellites.length} | Age: ${Math.round((Date.now() - lastTleFetchTime) / 1000)}s`
+    );
+    return true;
+  } catch (error) {
+    console.warn('Failed to load TLE cache from disk (ignoring corrupted cache):', error.message);
+    return false;
+  }
 }
 
 // Helper: parse latitude/longitude coordinates from a natural language message
@@ -130,30 +247,129 @@ function findNearestSatellites(lat, lon, maxResults = 5) {
   return withDistance.slice(0, maxResults);
 }
 
-// Fetch satellite data from Celestrak
-async function fetchSatelliteData() {
-  try {
-    console.log('Fetching satellite data from Celestrak...');
-    const response = await axios.get(
-      'https://celestrak.org/NORAD/elements/gp.php?GROUP=active&FORMAT=tle',
-      {
-        timeout: 60000,
-        headers: {
-          'User-Agent': 'SAT-LM/1.0'
-        }
+// Fetch satellite data from upstream TLE sources with cooldown and cache protection
+async function fetchSatelliteData(forceRefresh = false) {
+  if (fetchInFlight) {
+    return fetchInFlight;
+  }
+
+  fetchInFlight = (async () => {
+    const errors = [];
+
+    for (let i = 0; i < TLE_SOURCES.length; i++) {
+      const source = TLE_SOURCES[i];
+      const isFallback = i > 0;
+
+      // Never replace a larger valid primary-source cache with a smaller fallback dataset
+      if (isFallback && satrecCache.length > 0 && !cachedIsFallback) {
+        console.log(`Keeping existing primary-source cache (${satrecCache.length} satellites) instead of switching to fallback ${source}`);
+        return recalculatePositions();
       }
-    );
-    
-    const satellites = parseTLEData(response.data);
-    console.log(`Successfully parsed ${satellites.length} satellites`);
-    
-    satelliteCache = satellites;
-    lastFetchTime = Date.now();
-    
-    return satellites;
-  } catch (error) {
-    console.error('Error fetching satellite data:', error.message);
-    throw error;
+
+      const cooldownUntil = sourceCooldowns[source];
+      if (cooldownUntil && Date.now() < cooldownUntil) {
+        if (forceRefresh && !manualRetryUsedSources.has(source)) {
+          // Allow one controlled manual retry per cooldown window (e.g. after enabling VPN)
+          manualRetryUsedSources.add(source);
+          persistMetaCooldowns();
+          console.log(`Allowing one manual retry for ${source} despite active cooldown.`);
+        } else {
+          const msg = `${source} -> skipped (cooldown active until ${new Date(cooldownUntil).toISOString()})`;
+          errors.push(msg);
+          console.warn(`Satellite fetch skipped: ${msg}`);
+          continue;
+        }
+      } else if (cooldownUntil) {
+        delete sourceCooldowns[source];
+        manualRetryUsedSources.delete(source);
+      }
+
+      try {
+        console.log(`Fetching satellite data from: ${source}${isFallback ? ' (fallback)' : ''}`);
+        const response = await axios.get(source, {
+          timeout: 60000,
+          headers: {
+            'User-Agent': 'SAT-LM/1.0'
+          }
+        });
+
+        const { satrecs, tleRecords } = parseTLEToSatrecs(response.data);
+        const satellites = computePositions(satrecs);
+        if (satellites.length === 0) {
+          throw new Error(`TLE source returned no parseable satellites (HTTP ${response.status}, records ${tleRecords})`);
+        }
+
+        delete sourceCooldowns[source];
+        manualRetryUsedSources.delete(source);
+        const fetchedAt = Date.now();
+        satrecCache = satrecs;
+        satelliteCache = satellites;
+        lastTleFetchTime = fetchedAt;
+        lastPositionUpdateTime = fetchedAt;
+        cachedSourceUrl = source;
+        cachedIsFallback = isFallback;
+
+        saveTleCache(response.data, {
+          source,
+          fetchedAt,
+          tleRecords,
+          parsedSatellites: satellites.length,
+          isFallback
+        });
+
+        console.log(
+          `Source selected: ${source} | HTTP ${response.status} | TLE records: ${tleRecords} | Parsed satellites: ${satellites.length} | Fallback used: ${isFallback}`
+        );
+        return satellites;
+      } catch (error) {
+        const status = error.response?.status;
+        if (status === 403 || status === 429) {
+          sourceCooldowns[source] = Date.now() + COOLDOWN_DURATION;
+          persistMetaCooldowns();
+          console.warn(`Applied 2-hour cooldown for ${source} after HTTP ${status}`);
+        }
+        const msg = `${source} -> ${error.message}`;
+        errors.push(msg);
+        console.warn(`Satellite fetch failed: ${msg}`);
+      }
+    }
+
+    if (satrecCache.length > 0) {
+      console.warn('All upstream satellite sources unavailable. Recalculating from cached TLE data.');
+      return recalculatePositions();
+    }
+
+    throw new Error(`All satellite sources failed: ${errors.join(' | ')}`);
+  })();
+
+  try {
+    return await fetchInFlight;
+  } finally {
+    fetchInFlight = null;
+  }
+}
+
+// Ensure cached TLEs are loaded and positions are fresh without unnecessary network calls
+async function ensureFreshSatellites(forceRefresh = false) {
+  if (satrecCache.length === 0) {
+    loadTleCache();
+  }
+
+  const now = Date.now();
+  const needsTleRefresh = forceRefresh || satrecCache.length === 0 || (now - lastTleFetchTime) > TLE_REFRESH_INTERVAL;
+
+  if (needsTleRefresh) {
+    try {
+      await fetchSatelliteData(forceRefresh);
+      return;
+    } catch (refreshError) {
+      if (satrecCache.length === 0) throw refreshError;
+      console.warn('Using stale TLE cache because upstream refresh failed:', refreshError.message);
+    }
+  }
+
+  if (satelliteCache.length === 0 || (now - lastPositionUpdateTime) > POSITION_CACHE_DURATION) {
+    recalculatePositions();
   }
 }
 
@@ -162,11 +378,8 @@ async function fetchSatelliteData() {
 // Get all satellites
 app.get('/api/satellites', async (req, res) => {
   try {
-    // Check if cache is still valid
-    const now = Date.now();
-    if (satelliteCache.length === 0 || (now - lastFetchTime) > CACHE_DURATION) {
-      await fetchSatelliteData();
-    }
+    const forceRefresh = req.query.refresh === 'true';
+    await ensureFreshSatellites(forceRefresh);
     
     // Apply filters if provided
     let filtered = satelliteCache;
@@ -191,7 +404,10 @@ app.get('/api/satellites', async (req, res) => {
       satellites: filtered,
       total: satelliteCache.length,
       filtered: filtered.length,
-      lastUpdate: new Date(lastFetchTime).toISOString()
+      lastUpdate: lastPositionUpdateTime ? new Date(lastPositionUpdateTime).toISOString() : null,
+      tleLastUpdate: lastTleFetchTime ? new Date(lastTleFetchTime).toISOString() : null,
+      source: cachedSourceUrl,
+      stale: (Date.now() - lastTleFetchTime) > TLE_REFRESH_INTERVAL
     });
   } catch (error) {
     console.error('Error in /api/satellites:', error);
@@ -213,14 +429,11 @@ app.post('/api/chat', async (req, res) => {
     
     console.log(`Sending chat request to Ollama with model: ${model}`);
     
-    // Ensure satellite cache is reasonably fresh before answering
-    const now = Date.now();
-    if (satelliteCache.length === 0 || (now - lastFetchTime) > CACHE_DURATION) {
-      try {
-        await fetchSatelliteData();
-      } catch (e) {
-        console.warn('Warning: failed to refresh satellite data for chat:', e.message);
-      }
+    // Ensure satellite cache is loaded and positions are fresh before answering
+    try {
+      await ensureFreshSatellites();
+    } catch (e) {
+      console.warn('Warning: failed to refresh satellite data for chat:', e.message);
     }
 
     // Build satellite context from current cache
@@ -325,7 +538,9 @@ app.get('/api/health', (req, res) => {
     timestamp: new Date().toISOString(),
     cache: {
       satellites: satelliteCache.length,
-      lastUpdate: lastFetchTime ? new Date(lastFetchTime).toISOString() : null
+      source: cachedSourceUrl,
+      lastUpdate: lastPositionUpdateTime ? new Date(lastPositionUpdateTime).toISOString() : null,
+      tleLastUpdate: lastTleFetchTime ? new Date(lastTleFetchTime).toISOString() : null
     }
   });
 });
@@ -360,8 +575,16 @@ app.listen(PORT, () => {
   console.log(`💬 Chat API: http://localhost:${PORT}/api/chat`);
   console.log(`🩺 Health check: http://localhost:${PORT}/api/health`);
   
-  // Initialize satellite data on startup
-  fetchSatelliteData().catch(err => {
+  // Initialize satellite data from disk cache first, then refresh if needed
+  loadTleCache();
+  ensureFreshSatellites().catch(err => {
     console.warn('Initial satellite data fetch failed:', err.message);
   });
+
+  // Recalculate satellite positions locally every 5 minutes without external requests
+  setInterval(() => {
+    if (satrecCache.length > 0) {
+      recalculatePositions();
+    }
+  }, POSITION_CACHE_DURATION).unref();
 });

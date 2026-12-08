@@ -191,6 +191,20 @@ ollama pull dolphin-llama3 # Alternative
 |--------|----------|-------------|
 | GET | `/api/health` | Server health check |
 
+## ✅ Measuring LLM “Accuracy” (Local Eval)
+
+Because the AI assistant is a general LLM (Ollama), “accuracy” depends on a test set (prompts + expected behavior). This repo includes a small pass/fail evaluator you can extend.
+
+1) Ensure Ollama is running (default `http://127.0.0.1:11434`).
+
+2) Run the evaluator:
+```bash
+cd backend
+npm run eval-llm
+```
+
+It prints a pass rate like `Accuracy (pass rate): 2/3 = 66.7%` based on `backend/eval/testcases.json`.
+
 ### Example API Responses
 
 **Satellites:**

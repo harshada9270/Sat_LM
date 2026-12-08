@@ -12,6 +12,7 @@ yarn-error.log*
 dist/
 build/
 .vite/
+.cache/
 
 # OS files
 .DS_Store
